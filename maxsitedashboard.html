@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Maximus Site Dashboard</title>
+</head>
+<body>
+    <nav class="dashboard-links" aria-label="Dashboards">
+        <a href="WISDashboard.html" class="WIS-Dashboard">Go to WIS Dashboard</a>
+        <a href="OutlooksDashboard.html" class="WIS-Dashboard">Go to Outlooks Dashboard</a>
+    </nav>
+    <h1>Choose a dashboard bro</h1>
+</body>
+<style>
+body {
+    background: #502525;
+    margin: 0;
+    padding: 16px;
+    min-height: 100vh;
+    box-sizing: border-box;
+    position: relative;
+    color: #ffffff;
+    font-family: 'Bebas Neue', Arial, sans-serif;
+}
+
+    .dashboard-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 20px;
+      margin-top: 1em;
+    }
+    .WIS-Dashboard {
+      display: block;
+      width: 320px;
+      max-width: 100%;
+      box-sizing: border-box;
+      padding: 30px;
+      margin: 0;
+      background: linear-gradient(135deg, #3f1212 60%, #ff3636 100%);
+      border: 3px solid #ff4d4d;
+      text-decoration: none;
+      color: #fff;
+      font-size: 1.7em;
+      font-family: 'Bebas Neue', sans-serif;
+      font-weight: bold;
+      letter-spacing: 1px;
+      box-shadow: 0 0 10px #741d1d, 0 0 20px #ff4d4d33;
+      transition: background 0.3s, color 0.3s, box-shadow 0.3s;
+      cursor: pointer;
+      border-radius: 15px;
+    }
+    .WIS-Dashboard:hover {
+      background: linear-gradient(135deg, #000000 60%, #581313 100%);
+      color: #fff;
+      box-shadow: 0 0 20px #ff4d4d, 0 0 40px #66000099;
+      border-color: #fff;
+    }
+    h1 {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: calc(100vw - 32px);
+      transform: translate(-50%, -50%);
+      font-family: 'Bebas Neue', sans-serif;
+      font-size: 3em;
+      color: #ffffff;
+      margin: 0;
+      text-shadow: 0 0 30px #ff0000, 0 0 30px #660000;
+      text-align: center;
+    }
+</style>
+</html>

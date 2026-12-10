@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Outlooks Dashboard</title>
+</head>
+<body>
+    <nav class="dashboard-links" aria-label="Dashboards">
+        <a href="WISDashboard.html" class="WIS-Dashboard">Go to WIS Dashboard</a>
+        <a href="maxsitedashboard.html" class="WIS-Dashboard">Go to Maximus Site Dashboard</a>
+    </nav>
+    <div class="map-controls">
+        <label for="spc-outlook-day">SPC GeoJSON outlook</label>
+        <select id="spc-outlook-day">
+            <option value="day1" selected>Day 1</option>
+            <option value="day2">Day 2</option>
+            <option value="day3">Day 3</option>
+            <option value="city">City map only</option>
+        </select>
+        <a id="spc-outlook-link" href="https://www.spc.noaa.gov/products/outlook/day1otlk.html" target="_blank" rel="noopener noreferrer">Open full Day 1 outlook</a>
+    </div>
+    <p id="spc-outlook-status" aria-live="polite">Loading Day 1 SPC GeoJSON…</p>
+    <div id="map-container" class="map-container">
+        <img src="MapChart_Map.png" alt="Map Chart" class="map-chart">
+        <svg id="spc-outlook-overlay" viewBox="0 0 6460 3403" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div id="cities" aria-label="Cities on the map">
+            <span class="city-label" style="--x: 22.4%; --y: 31.4%;">Seattle</span>
+            <span class="city-label" style="--x: 22.3%; --y: 56.1%;">San Francisco</span>
+            <span class="city-label" style="--x: 27.4%; --y: 65.5%;">Los Angeles</span>
+            <span class="city-label" style="--x: 31.3%; --y: 60.3%;">Las Vegas</span>
+            <span class="city-label" style="--x: 43.8%; --y: 51.1%;">Denver</span>
+            <span class="city-label" style="--x: 53.0%; --y: 62.0%;">Oklahoma City</span>
+            <span class="city-label" style="--x: 53.9%; --y: 68.7%;">Dallas</span>
+            <span class="city-label" style="--x: 54.0%; --y: 74.3%;">Houston</span>
+            <span class="city-label" style="--x: 60.6%; --y: 74.0%;">New Orleans</span>
+            <span class="city-label" style="--x: 63.2%; --y: 47.0%;">Chicago</span>
+            <span class="city-label" style="--x: 69.2%; --y: 66.3%;">Atlanta</span>
+            <span class="city-label city-washington" style="--x: 78.3%; --y: 53.3%;">Washington D.C.</span>
+            <span class="city-label city-new-york" style="--x: 79.8%; --y: 48.8%;">New York City</span>
+        </div>
+    </div>
+    <p class="spc-geojson-note">SPC publishes GeoJSON outlooks for Days 1–3. <a href="https://www.spc.noaa.gov/products/outlook/day48otlk.html" target="_blank" rel="noopener noreferrer">Day 4–8 outlook</a> is available on the SPC website, but has no GeoJSON download.</p>
+    <script>
+        const SPC_PRODUCTS = {
+            day1: { label: "Day 1", url: "https://www.spc.noaa.gov/products/outlook/day1otlk.html" },
+            day2: { label: "Day 2", url: "https://www.spc.noaa.gov/products/outlook/day2otlk.html" },
+            day3: { label: "Day 3", url: "https://www.spc.noaa.gov/products/outlook/day3otlk.html" }
+        };
+        const GEO_BOUNDS = { west: -141.4, east: -52.7, north: 60.77, south: 19.79 };
+        const MAP_WIDTH = 6460;
+        const MAP_HEIGHT = 3403;
+        const SPC_OVERLAY_ADJUSTMENT = {
+            scaleX: 1.002, // Scale horizontally around the map center.
+            scaleY: 1, // Scale vertically around the map center.
+            offsetX: 0.008, // Map-width fraction; 0.01 moves right by 1%.
+            offsetY: 0 // Map-height fraction; 0.01 moves down by 1%.
+        };
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        const outlookSelect = document.getElementById("spc-outlook-day");
+        const outlookLink = document.getElementById("spc-outlook-link");
+        const outlookStatus = document.getElementById("spc-outlook-status");
+        const outlookLayer = document.getElementById("spc-outlook-overlay");
+        const cityLabels = document.getElementById("cities");
+        const geoJsonCache = new Map();
+        let loadSequence = 0;
+
+        async function extractOutlookGeoJson(zipBuffer) {
+            const bytes = new Uint8Array(zipBuffer);
+            const view = new DataView(zipBuffer);
+            let endRecord = -1;
+            const searchStart = Math.max(0, bytes.length - 65557);
+            for (let offset = bytes.length - 22; offset >= searchStart; offset -= 1) {
+                if (view.getUint32(offset, true) === 0x06054b50) {
+                    endRecord = offset;
+                    break;
+                }
+            }
+            if (endRecord < 0) throw new Error("The SPC GeoJSON archive is not a valid ZIP file.");
+
+            const entryCount = view.getUint16(endRecord + 10, true);
+            const directoryOffset = view.getUint32(endRecord + 16, true);
+            const decoder = new TextDecoder();
+            let offset = directoryOffset;
+            let selectedEntry = null;
+            let fallbackEntry = null;
+
+            for (let index = 0; index < entryCount; index += 1) {
+                if (view.getUint32(offset, true) !== 0x02014b50) {
+                    throw new Error("The SPC GeoJSON archive directory is malformed.");
+                }
+                const compressionMethod = view.getUint16(offset + 10, true);
+                const compressedSize = view.getUint32(offset + 20, true);
+                const fileNameLength = view.getUint16(offset + 28, true);
+                const extraLength = view.getUint16(offset + 30, true);
+                const commentLength = view.getUint16(offset + 32, true);
+                const localHeaderOffset = view.getUint32(offset + 42, true);
+                const fileName = decoder.decode(bytes.subarray(offset + 46, offset + 46 + fileNameLength));
+                const entry = { compressionMethod, compressedSize, localHeaderOffset };
+
+                if (/_cat\.nolyr\.geojson$/i.test(fileName)) selectedEntry = entry;
+                else if (/_cat\.lyr\.geojson$/i.test(fileName)) fallbackEntry = entry;
+                offset += 46 + fileNameLength + extraLength + commentLength;
+            }
+
+            const entry = selectedEntry || fallbackEntry;
+            if (!entry) throw new Error("No categorical GeoJSON was found in the SPC archive.");
+            const localOffset = entry.localHeaderOffset;
+            if (view.getUint32(localOffset, true) !== 0x04034b50) {
+                throw new Error("The SPC GeoJSON archive entry is malformed.");
+            }
+            const localNameLength = view.getUint16(localOffset + 26, true);
+            const localExtraLength = view.getUint16(localOffset + 28, true);
+            const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
+            const compressedData = zipBuffer.slice(dataOffset, dataOffset + entry.compressedSize);
+            let geoJsonText;
+
+            if (entry.compressionMethod === 0) {
+                geoJsonText = decoder.decode(compressedData);
+            } else if (entry.compressionMethod === 8) {
+                const stream = new Blob([compressedData]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+                geoJsonText = await new Response(stream).text();
+            } else {
+                throw new Error(`Unsupported SPC ZIP compression method: ${entry.compressionMethod}.`);
+            }
+            return JSON.parse(geoJsonText);
+        }
+
+        async function fetchOutlookGeoJson(day) {
+            if (geoJsonCache.has(day)) return geoJsonCache.get(day);
+            const product = SPC_PRODUCTS[day];
+            const pageResponse = await fetch(product.url, { cache: "no-store" });
+            if (!pageResponse.ok) throw new Error(`${product.label} page returned HTTP ${pageResponse.status}.`);
+            const pageHtml = await pageResponse.text();
+            const pageDocument = new DOMParser().parseFromString(pageHtml, "text/html");
+            const archivePath = Array.from(pageDocument.querySelectorAll("a[href]"))
+                .map(anchor => anchor.getAttribute("href"))
+                .find(href => href && /geojson/i.test(href) && /\.zip(?:[?#]|$)/i.test(href));
+            if (!archivePath) throw new Error(`${product.label} GeoJSON download was not listed by SPC.`);
+
+            const archiveUrl = new URL(archivePath, product.url);
+            const archiveResponse = await fetch(archiveUrl, { cache: "no-store" });
+            if (!archiveResponse.ok) throw new Error(`${product.label} GeoJSON archive returned HTTP ${archiveResponse.status}.`);
+            const geoJson = await extractOutlookGeoJson(await archiveResponse.arrayBuffer());
+            geoJsonCache.set(day, geoJson);
+            return geoJson;
+        }
+
+        function projectCoordinate(coordinate) {
+            const [longitude, latitude] = coordinate;
+            const x = (longitude - GEO_BOUNDS.west) / (GEO_BOUNDS.east - GEO_BOUNDS.west) * MAP_WIDTH;
+            const y = (GEO_BOUNDS.north - latitude) / (GEO_BOUNDS.north - GEO_BOUNDS.south) * MAP_HEIGHT;
+            return [
+                (x - MAP_WIDTH / 2) * SPC_OVERLAY_ADJUSTMENT.scaleX
+                    + MAP_WIDTH / 2
+                    + SPC_OVERLAY_ADJUSTMENT.offsetX * MAP_WIDTH,
+                (y - MAP_HEIGHT / 2) * SPC_OVERLAY_ADJUSTMENT.scaleY
+                    + MAP_HEIGHT / 2
+                    + SPC_OVERLAY_ADJUSTMENT.offsetY * MAP_HEIGHT
+            ];
+        }
+
+        function geometryPath(geometry) {
+            const polygons = geometry.type === "Polygon"
+                ? [geometry.coordinates]
+                : geometry.type === "MultiPolygon"
+                    ? geometry.coordinates
+                    : [];
+            return polygons.flatMap(polygon => polygon.map(ring => {
+                if (!ring.length) return "";
+                return ring.map((coordinate, index) => {
+                    const [x, y] = projectCoordinate(coordinate);
+                    return `${index === 0 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`;
+                }).join(" ") + " Z";
+            })).filter(Boolean).join(" ");
+        }
+
+        function safeMapColor(value, fallback) {
+            return typeof value === "string" && /^#[\da-f]{3,8}$/i.test(value) ? value : fallback;
+        }
+
+        function renderOutlook(geoJson) {
+            outlookLayer.replaceChildren();
+            const features = geoJson.type === "FeatureCollection"
+                ? geoJson.features
+                : geoJson.type === "Feature"
+                    ? [geoJson]
+                    : [];
+            if (!features.length) throw new Error("The SPC archive contains no outlook features.");
+            features.forEach(feature => {
+                const pathData = geometryPath(feature.geometry || {});
+                if (!pathData) return;
+                const path = document.createElementNS(SVG_NS, "path");
+                path.setAttribute("d", pathData);
+                path.setAttribute("fill", safeMapColor(feature.properties && feature.properties.fill, "#c1e9c1"));
+                path.setAttribute("fill-opacity", "0.68");
+                path.setAttribute("fill-rule", "evenodd");
+                path.setAttribute("stroke", safeMapColor(feature.properties && feature.properties.stroke, "#55bb55"));
+                path.setAttribute("stroke-width", "10");
+                path.setAttribute("stroke-linejoin", "round");
+                outlookLayer.appendChild(path);
+            });
+        }
+
+        async function updateOutlookLayer() {
+            const day = outlookSelect.value;
+            const sequence = ++loadSequence;
+            outlookLayer.replaceChildren();
+            if (day === "city") {
+                outlookLink.hidden = true;
+                outlookStatus.textContent = "Showing city map without an SPC outlook layer.";
+                return;
+            }
+
+            const product = SPC_PRODUCTS[day];
+            outlookLink.href = product.url;
+            outlookLink.textContent = `Open full ${product.label} outlook`;
+            outlookLink.hidden = false;
+            outlookStatus.textContent = `Loading ${product.label} SPC GeoJSON…`;
+            try {
+                const geoJson = await fetchOutlookGeoJson(day);
+                if (sequence !== loadSequence) return;
+                renderOutlook(geoJson);
+                outlookStatus.textContent = `${product.label} SPC GeoJSON outlook loaded.`;
+            } catch (error) {
+                if (sequence !== loadSequence) return;
+                outlookStatus.textContent = `Could not load ${product.label} SPC GeoJSON: ${error.message}`;
+            }
+        }
+
+        outlookSelect.addEventListener("change", updateOutlookLayer);
+        updateOutlookLayer();
+    </script>
+</body>
+<style>
+    Body {
+        background: #502525;
+        margin: 0;
+        padding: 16px;
+        color: #ffffff;
+        font-family: Arial, sans-serif;
+    }
+    .dashboard-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 20px;
+      margin-top: 1em;
+    }
+    .WIS-Dashboard {
+      display: block;
+      width: 320px;
+      max-width: 100%;
+      box-sizing: border-box;
+      padding: 30px;
+      margin: 0;
+      background: linear-gradient(135deg, #3f1212 60%, #ff3636 100%);
+      border: 3px solid #ff4d4d;
+      text-decoration: none;
+      color: #fff;
+      font-size: 1.7em;
+      font-family: 'Bebas Neue', sans-serif;
+      font-weight: bold;
+      letter-spacing: 1px;
+      box-shadow: 0 0 10px #741d1d, 0 0 20px #ff4d4d33;
+      transition: background 0.3s, color 0.3s, box-shadow 0.3s;
+      cursor: pointer;
+      border-radius: 15px;
+    }
+    .WIS-Dashboard:hover {
+      background: linear-gradient(135deg, #000000 60%, #581313 100%);
+      color: #fff;
+      box-shadow: 0 0 20px #ff4d4d, 0 0 40px #66000099;
+      border-color: #fff;
+    }
+    .map-container {
+        position: relative;
+        width: min(100%, 1400px);
+        margin: 20px auto;
+    }
+    .map-controls {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+        margin: 20px auto 0;
+    }
+    .map-controls select {
+        padding: 8px 10px;
+        font: inherit;
+    }
+    .map-controls a,
+    .spc-geojson-note a {
+        color: #fff;
+    }
+    #spc-outlook-status,
+    .spc-geojson-note {
+        text-align: center;
+    }
+    #spc-outlook-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: block;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+    img.map-chart {
+        display: block;
+        width: 100%;
+        height: auto;
+        border: 3px solid #ff4d4d;
+        border-radius: 15px;
+        box-shadow: 0 0 10px #741d1d, 0 0 20px #ff4d4d33;
+        box-sizing: border-box;
+    }
+    #cities {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+    }
+    .city-label {
+        position: absolute;
+        left: var(--x);
+        top: var(--y);
+        transform: translate(-50%, -50%);
+        padding: 2px 4px;
+        border: 1px solid rgba(255, 255, 255, 0.75);
+        border-radius: 4px;
+        background: rgba(25, 25, 25, 0.82);
+        color: #fff;
+        font-size: clamp(8px, 0.8vw, 12px);
+        line-height: 1.2;
+        white-space: nowrap;
+        text-shadow: 0 1px 2px #000;
+    }
+    .city-washington {
+        transform: translate(-100%, 0);
+    }
+    .city-new-york {
+        transform: translate(-50%, -100%);
+    }
+    .city-boston {
+        transform: translate(-100%, -50%);
+    }
+</style>
+</html>
