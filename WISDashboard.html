@@ -208,9 +208,9 @@
             <p>Active</p>
             <p>Extreme</p>
         </div>
-        <div id="guage-bar-route" role="progressbar" aria-label="Weather intensity" aria-valuemin="0" aria-valuemax="350.45" aria-valuenow="0">
+        <div id="guage-bar-route" role="progressbar" aria-label="Weather intensity" aria-valuemin="0" aria-valuemax="230.50" aria-valuenow="0">
             <span id="guage-bar"></span>
-            <span id="guage-threshold-marker" aria-hidden="true" title="WIS threshold: 350.45"></span>
+            <span id="guage-threshold-marker" aria-hidden="true" title="WIS threshold: 230.50"></span>
         </div>
     </div>
     <div id="refresh-row">
@@ -218,6 +218,7 @@
         <button id="refresh-data" type="button">Refresh data</button>
     </div>
     <p id="alert-source-status" aria-live="polite">Loading NWS and WRN alerts…</p>
+    <p id="threshold-status" aria-live="polite">Loading SPC outlook threshold…</p>
     <section id="chart-panel" aria-labelledby="chart-heading">
         <h2 id="chart-heading">Weather Intensity History <span id="chart-status">Waiting for data…</span></h2>
         <p id="youtube-live-readout">
@@ -233,7 +234,31 @@
             wrn: "https://storm-signal-skycast.lovable.app/api/public/alerts",
             cameras: "https://scriptkitty.cafe/relay/atmosx/cameras"
         };
-        const WIS_THRESHOLD = 350.45;
+        // Set autoFromSpc to false and edit manualValue to use a fixed threshold.
+        const THRESHOLD_CONFIG = {
+            autoFromSpc: true,
+            manualValue: 230.50,
+            todayOverride: { date: "2026-12-12", value: 230.50 }, // Keep the requested value for today only.
+            outlookDay: "day1",
+            categoryValues: {
+                NONE: 230.50,
+                TSTM: 230.50,
+                MRGL: 250.00,
+                SLGT: 275.00,
+                ENH: 300.00,
+                MDT: 325.00,
+                HIGH: 350.45
+            }
+        };
+        const SPC_PRODUCTS = {
+            day1: { label: "Day 1", url: "https://www.spc.noaa.gov/products/outlook/day1otlk.html" }
+        };
+        const WIS_THRESHOLD_RANK = ["NONE", "TSTM", "MRGL", "SLGT", "ENH", "MDT", "HIGH"];
+        const SPC_REFRESH_INTERVAL = 15 * 60 * 1000;
+        let WIS_THRESHOLD = THRESHOLD_CONFIG.manualValue;
+        let spcThresholdStatus = { state: "loading", category: null, error: null };
+        let lastSpcRefresh = 0;
+        let lastSpcRefreshDate = "";
         const SEVERITY_POINTS = { minor: 0.1, moderate: 0.3, severe: 0.6, extreme: 1 };
         const APPROVED_CHASERS = ["Brandon Copic", "Brad Arnold", "Corey Gerken", "Brandon Montgomery"];
         const MAX_CHART_POINTS = 30;
@@ -245,6 +270,7 @@
         const intensityValue = document.getElementById("intensity-value");
         const scoreStatus = document.getElementById("score-status");
         const alertSourceStatus = document.getElementById("alert-source-status");
+        const thresholdStatus = document.getElementById("threshold-status");
         const chaserStatus = document.getElementById("chaser-status");
         const chartStatus = document.getElementById("chart-status");
         const lineChart = document.getElementById("line-chart");
@@ -277,7 +303,165 @@
             youtubeLiveValue.textContent = `${Math.round(percentage)}%`;
         }
 
+        function updateThresholdStatus() {
+            if (!THRESHOLD_CONFIG.autoFromSpc) {
+                WIS_THRESHOLD = THRESHOLD_CONFIG.manualValue;
+                thresholdStatus.textContent = `Automatic SPC thresholds are off; using the configured manual threshold ${WIS_THRESHOLD.toFixed(2)}.`;
+                gaugeRoute.setAttribute("aria-valuemax", WIS_THRESHOLD.toFixed(2));
+                const marker = document.getElementById("guage-threshold-marker");
+                if (marker) marker.title = `WIS threshold: ${WIS_THRESHOLD.toFixed(2)}`;
+                return;
+            }
+
+            const todayOverride = THRESHOLD_CONFIG.todayOverride;
+            const isOverrideActive = todayOverride &&
+                getLocalDateKey() === todayOverride.date;
+            if (isOverrideActive) WIS_THRESHOLD = todayOverride.value;
+            else if (spcThresholdStatus.state === "loaded") {
+                WIS_THRESHOLD = THRESHOLD_CONFIG.categoryValues[spcThresholdStatus.category];
+            } else {
+                WIS_THRESHOLD = THRESHOLD_CONFIG.manualValue;
+            }
+
+            const overrideNote = isOverrideActive
+                ? ` Today's configured override is active through ${todayOverride.date}.`
+                : "";
+            if (spcThresholdStatus.state === "loading") {
+                thresholdStatus.textContent = `Loading SPC ${SPC_PRODUCTS[THRESHOLD_CONFIG.outlookDay].label} outlook; temporary fallback is ${THRESHOLD_CONFIG.manualValue.toFixed(2)}.${overrideNote}`;
+            } else if (spcThresholdStatus.state === "error") {
+                thresholdStatus.textContent = `SPC outlook unavailable: ${spcThresholdStatus.error}. Using ${WIS_THRESHOLD.toFixed(2)}.${overrideNote}`;
+            } else {
+                thresholdStatus.textContent = `SPC ${SPC_PRODUCTS[THRESHOLD_CONFIG.outlookDay].label}: ${spcThresholdStatus.category} risk nationally; threshold ${WIS_THRESHOLD.toFixed(2)}.${overrideNote}`;
+            }
+            gaugeRoute.setAttribute("aria-valuemax", WIS_THRESHOLD.toFixed(2));
+            const marker = document.getElementById("guage-threshold-marker");
+            if (marker) marker.title = `WIS threshold: ${WIS_THRESHOLD.toFixed(2)}`;
+        }
+
+        function getLocalDateKey() {
+            const date = new Date();
+            return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+        }
+
+        async function extractSpcGeoJson(zipBuffer) {
+            const bytes = new Uint8Array(zipBuffer);
+            const view = new DataView(zipBuffer);
+            let endRecord = -1;
+            const searchStart = Math.max(0, bytes.length - 65557);
+            for (let offset = bytes.length - 22; offset >= searchStart; offset -= 1) {
+                if (view.getUint32(offset, true) === 0x06054b50) {
+                    endRecord = offset;
+                    break;
+                }
+            }
+            if (endRecord < 0) throw new Error("SPC GeoJSON archive is not a valid ZIP file.");
+
+            const entryCount = view.getUint16(endRecord + 10, true);
+            let offset = view.getUint32(endRecord + 16, true);
+            const decoder = new TextDecoder();
+            let selectedEntry = null;
+            let fallbackEntry = null;
+            for (let index = 0; index < entryCount; index += 1) {
+                if (view.getUint32(offset, true) !== 0x02014b50) {
+                    throw new Error("SPC GeoJSON archive directory is malformed.");
+                }
+                const entry = {
+                    compressionMethod: view.getUint16(offset + 10, true),
+                    compressedSize: view.getUint32(offset + 20, true),
+                    fileNameLength: view.getUint16(offset + 28, true),
+                    extraLength: view.getUint16(offset + 30, true),
+                    commentLength: view.getUint16(offset + 32, true),
+                    localHeaderOffset: view.getUint32(offset + 42, true)
+                };
+                const fileName = decoder.decode(bytes.subarray(offset + 46, offset + 46 + entry.fileNameLength));
+                if (/_cat\.nolyr\.geojson$/i.test(fileName)) selectedEntry = entry;
+                else if (/_cat\.lyr\.geojson$/i.test(fileName)) fallbackEntry = entry;
+                offset += 46 + entry.fileNameLength + entry.extraLength + entry.commentLength;
+            }
+
+            const entry = selectedEntry || fallbackEntry;
+            if (!entry) throw new Error("SPC archive did not contain categorical GeoJSON.");
+            const localOffset = entry.localHeaderOffset;
+            if (view.getUint32(localOffset, true) !== 0x04034b50) {
+                throw new Error("SPC GeoJSON archive entry is malformed.");
+            }
+            const dataOffset = localOffset + 30 + view.getUint16(localOffset + 26, true) +
+                view.getUint16(localOffset + 28, true);
+            const compressedData = zipBuffer.slice(dataOffset, dataOffset + entry.compressedSize);
+            let geoJsonText;
+            if (entry.compressionMethod === 0) {
+                geoJsonText = decoder.decode(compressedData);
+            } else if (entry.compressionMethod === 8) {
+                const stream = new Blob([compressedData]).stream()
+                    .pipeThrough(new DecompressionStream("deflate-raw"));
+                geoJsonText = await new Response(stream).text();
+            } else {
+                throw new Error(`Unsupported SPC ZIP compression method: ${entry.compressionMethod}.`);
+            }
+            return JSON.parse(geoJsonText);
+        }
+
+        async function fetchSpcRiskCategory() {
+            const product = SPC_PRODUCTS[THRESHOLD_CONFIG.outlookDay];
+            const pageResponse = await fetch(product.url, { cache: "no-store" });
+            if (!pageResponse.ok) throw new Error(`${product.label} page returned HTTP ${pageResponse.status}.`);
+            const pageDocument = new DOMParser().parseFromString(await pageResponse.text(), "text/html");
+            const archivePath = Array.from(pageDocument.querySelectorAll("a[href]"))
+                .map(anchor => anchor.getAttribute("href"))
+                .find(href => href && /geojson/i.test(href) && /\.zip(?:[?#]|$)/i.test(href));
+            if (!archivePath) throw new Error(`${product.label} GeoJSON archive link was not found.`);
+
+            const archiveResponse = await fetch(new URL(archivePath, product.url), { cache: "no-store" });
+            if (!archiveResponse.ok) throw new Error(`${product.label} GeoJSON archive returned HTTP ${archiveResponse.status}.`);
+            const geoJson = await extractSpcGeoJson(await archiveResponse.arrayBuffer());
+            const features = geoJson.type === "FeatureCollection"
+                ? geoJson.features
+                : geoJson.type === "Feature" ? [geoJson] : null;
+            if (!Array.isArray(features)) throw new Error("SPC GeoJSON has an unexpected format.");
+
+            const categories = features.map(feature =>
+                String(feature.properties && feature.properties.LABEL || "").toUpperCase()
+            ).filter(category => Object.prototype.hasOwnProperty.call(THRESHOLD_CONFIG.categoryValues, category));
+            if (!features.length) return "NONE";
+            if (!categories.length) throw new Error("SPC GeoJSON contained no recognized categorical risk labels.");
+            return categories.reduce((highest, category) =>
+                WIS_THRESHOLD_RANK.indexOf(category) > WIS_THRESHOLD_RANK.indexOf(highest)
+                    ? category
+                    : highest
+            );
+        }
+
+        async function refreshSpcThreshold() {
+            if (!THRESHOLD_CONFIG.autoFromSpc) {
+                spcThresholdStatus = { state: "manual", category: null, error: null };
+                updateThresholdStatus();
+                return;
+            }
+            const today = getLocalDateKey();
+            if (today === lastSpcRefreshDate && Date.now() - lastSpcRefresh < SPC_REFRESH_INTERVAL) {
+                updateThresholdStatus();
+                return;
+            }
+            spcThresholdStatus = { state: "loading", category: null, error: null };
+            updateThresholdStatus();
+            try {
+                spcThresholdStatus = {
+                    state: "loaded",
+                    category: await fetchSpcRiskCategory(),
+                    error: null
+                };
+            } catch (error) {
+                spcThresholdStatus = { state: "error", category: null, error: error.message };
+            }
+            lastSpcRefresh = Date.now();
+            lastSpcRefreshDate = today;
+            updateThresholdStatus();
+            updateScore();
+            renderChart();
+        }
+
         function updateScore() {
+            updateThresholdStatus();
             const sources = Object.values(apiState);
             const sourceCounts = ["nws", "wrn"].map(source => {
                 const state = apiState[source];
@@ -481,7 +665,8 @@
             await Promise.all([
                 fetchAlertSource("nws", API_URLS.nws),
                 fetchAlertSource("wrn", API_URLS.wrn),
-                fetchChaserStatus()
+                fetchChaserStatus(),
+                refreshSpcThreshold()
             ]);
 
             document.getElementById("last-updated").textContent =
