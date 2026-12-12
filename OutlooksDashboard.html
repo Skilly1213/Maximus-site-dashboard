@@ -25,19 +25,21 @@
         <img src="MapChart_Map.png" alt="Map Chart" class="map-chart">
         <svg id="spc-outlook-overlay" viewBox="0 0 6460 3403" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div id="cities" aria-label="Cities on the map">
+            <span class="city-label" style="--x: 68.0%; --y: 78.0%;">Orlando</span>
+            <span class="city-label" style="--x: 80.0%; --y: 45.0%;">Boston</span>
             <span class="city-label" style="--x: 22.4%; --y: 31.4%;">Seattle</span>
             <span class="city-label" style="--x: 22.3%; --y: 56.1%;">San Francisco</span>
             <span class="city-label" style="--x: 27.4%; --y: 65.5%;">Los Angeles</span>
             <span class="city-label" style="--x: 31.3%; --y: 60.3%;">Las Vegas</span>
             <span class="city-label" style="--x: 43.8%; --y: 51.1%;">Denver</span>
             <span class="city-label" style="--x: 50.8%; --y: 62.0%;">Oklahoma City</span>
-            <span class="city-label" style="--x: 53.9%; --y: 68.7%;">Dallas</span>
-            <span class="city-label" style="--x: 54.0%; --y: 74.3%;">Houston</span>
-            <span class="city-label" style="--x: 60.6%; --y: 74.0%;">New Orleans</span>
-            <span class="city-label" style="--x: 63.2%; --y: 47.0%;">Chicago</span>
-            <span class="city-label" style="--x: 69.2%; --y: 66.3%;">Atlanta</span>
-            <span class="city-label city-washington" style="--x: 78.3%; --y: 53.3%;">Washington D.C.</span>
-            <span class="city-label city-new-york" style="--x: 79.8%; --y: 48.8%;">New York City</span>
+            <span class="city-label" style="--x: 52.4%; --y: 68.7%;">Dallas</span>
+            <span class="city-label" style="--x: 53.0%; --y: 74.3%;">Houston</span>
+            <span class="city-label" style="--x: 58.0%; --y: 74.3%;">New Orleans</span>
+            <span class="city-label" style="--x: 61.2%; --y: 47.0%;">Chicago</span>
+            <span class="city-label" style="--x: 65.0%; --y: 66.3%;">Atlanta</span>
+            <span class="city-label city-washington" style="--x: 77.0%; --y: 53.3%;">Washington D.C.</span>
+            <span class="city-label city-new-york" style="--x: 76.8%; --y: 50.8%;">New York City</span>
         </div>
     </div>
     <p class="spc-geojson-note">SPC publishes GeoJSON outlooks for Days 1–3. <a href="https://www.spc.noaa.gov/products/outlook/day48otlk.html" target="_blank" rel="noopener noreferrer">Day 4–8 outlook</a> is available on the SPC website, but has no GeoJSON download.</p>
@@ -238,7 +240,7 @@
         margin: 0;
         padding: 16px;
         color: #ffffff;
-        font-family: Arial, sans-serif;
+        font-family: 'Bebas Neue', sans-serif;
     }
     .dashboard-links {
       display: flex;
@@ -328,14 +330,13 @@
         top: var(--y);
         transform: translate(-50%, -50%);
         padding: 2px 4px;
-        border: 1px solid rgba(255, 255, 255, 0.75);
         border-radius: 4px;
-        background: rgba(25, 25, 25, 0.82);
         color: #fff;
         font-size: clamp(8px, 0.8vw, 12px);
         line-height: 1.2;
         white-space: nowrap;
         text-shadow: 0 1px 2px #000;
+        font-family: Arial, sans-serif;
     }
     .city-washington {
         transform: translate(-100%, 0);
